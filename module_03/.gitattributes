@@ -1,0 +1,6 @@
+# Preserve the byte hashes of the supplied sources, including Markdown line breaks.
+data/generated/* -text whitespace=cr-at-eol
+data/generated/*.md whitespace=cr-at-eol,-blank-at-eol
+data/generated_my/* text eol=lf
+data/corpus/*.json text eol=lf
+data/corpus_my/*.json text eol=lf
