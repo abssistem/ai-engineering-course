@@ -8,7 +8,7 @@
 
 Занятие 2: меняешь только блок "НАСТРОЙКИ СТУДЕНТА" (TODO 1-4) и смотришь,
            как параметры влияют на ответ, на токены и на повторяемость.
-Занятие 3: дописываешь тело функции ask_llm (TODO 5) — резервный провайдер.
+Занятие 3: при ошибке GigaChat тот же вопрос передаётся HuggingFace.
 
 Запуск:
     python llm_client.py
@@ -18,11 +18,11 @@ import os
 import time
 from pathlib import Path
 
+import token_tracker
 from dotenv import load_dotenv
 from gigachat import GigaChat
+from gigachat.exceptions import ResponseError
 from openai import OpenAI
-
-import token_tracker
 
 # Ключи берутся из .env в корне проекта (создан в Занятии 1)
 load_dotenv(Path(__file__).parent.parent / ".env")
@@ -56,14 +56,18 @@ SYSTEM_PROMPT = "Ты - строгий технический специалис
 
 
 # ====================================================================
-#  КОД НИЖЕ УЖЕ РАБОТАЕТ — менять не нужно, но прочитай его
+#  КЛИЕНТЫ ПРОВАЙДЕРОВ И ПЕРЕКЛЮЧЕНИЕ ПРИ ОШИБКЕ
 # ====================================================================
+
+class MissingCredentialsError(ValueError):
+    """В настройках нет ключа выбранного провайдера."""
+
 
 def call_gigachat(question: str) -> dict:
     """Спрашивает GigaChat. Возвращает ответ, токены и причину остановки."""
     credentials = os.getenv("GIGACHAT_CREDENTIALS")
     if not credentials:
-        raise ValueError("GIGACHAT_CREDENTIALS не найден в .env")
+        raise MissingCredentialsError("GIGACHAT_CREDENTIALS не найден в .env")
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -73,7 +77,7 @@ def call_gigachat(question: str) -> dict:
     with GigaChat(
         credentials=credentials,
         scope=os.getenv("GIGACHAT_SCOPE", "GIGACHAT_API_PERS"),
-        verify_ssl_certs=False,
+        base_url="https://api.giga.chat/v1",
     ) as client:
         response = client.chat({
             "messages": messages,
@@ -98,20 +102,25 @@ def call_huggingface(question: str) -> dict:
     """Спрашивает HuggingFace — резервный провайдер. Тот же формат ответа."""
     api_key = os.getenv("HF_API_KEY")
     if not api_key:
-        raise ValueError("HF_API_KEY не найден в .env")
+        raise MissingCredentialsError("HF_API_KEY не найден в .env")
 
-    client = OpenAI(api_key=api_key, base_url="https://router.huggingface.co/v1")
     model = os.getenv("HF_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
 
-    response = client.chat.completions.create(
-        model=model,
-        temperature=TEMPERATURE,
-        max_tokens=MAX_TOKENS,
-        messages=[
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": question},
-        ],
-    )
+    with OpenAI(
+        api_key=api_key,
+        base_url="https://router.huggingface.co/v1",
+        max_retries=0,
+        timeout=30.0,
+    ) as client:
+        response = client.chat.completions.create(
+            model=model,
+            temperature=TEMPERATURE,
+            max_tokens=MAX_TOKENS,
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": question},
+            ],
+        )
 
     usage = response.usage
     token_tracker.record("HuggingFace", usage.prompt_tokens, usage.completion_tokens)
@@ -125,34 +134,47 @@ def call_huggingface(question: str) -> dict:
     }
 
 
+def describe_error(error: Exception) -> str:
+    """Объясняет ошибку без вывода заголовков, ключей и тела запроса."""
+    if isinstance(error, MissingCredentialsError):
+        return str(error)
+    if isinstance(error, UnicodeEncodeError):
+        return "ошибка кодировки ключа, проверьте наличие символов вне ASCII"
+    status = getattr(error, "status_code", None)
+    if isinstance(error, ResponseError) and len(error.args) > 1:
+        status = error.args[1]  # Формат ошибки gigachat 0.1.38.
+    if isinstance(status, int):
+        messages = {
+            401: "проверьте ключ авторизации",
+            402: "требуется оплата, повторных запросов не будет",
+            429: "превышен лимит запросов",
+            503: "сервис временно недоступен",
+        }
+        return f"HTTP {status} — {messages.get(status, 'ошибка провайдера')}"
+    return type(error).__name__
+
+
 def ask_llm(question: str) -> tuple:
-    """Задаёт вопрос модели. Возвращает (результат, имя_провайдера, latency).
-
-    TODO 5 (Занятие 3): сейчас резерва нет — если GigaChat недоступен,
-    скрипт просто падает. Твоя задача — сделать так, чтобы при ЛЮБОЙ ошибке
-    GigaChat вопрос уходил в HuggingFace, а пользователь всё равно получал ответ.
-
-    Что нужно сделать:
-      1. Оберни вызов call_gigachat в try / except Exception as e.
-      2. В блоке except: напечатай предупреждение с текстом ошибки,
-         вызови call_huggingface(question) и поставь provider = "HuggingFace".
-      3. Строку с latency и return не трогай — она уже написана.
-    """
+    """Возвращает ответ, провайдера и полное время с учётом переключения."""
     start = time.time()
 
-    # --- заменить этот блок на try/except (см. пункты 1-3 выше) ---
-    result = call_gigachat(question)
-    provider = "GigaChat"
-    # --- конец блока ---
+    try:
+        result = call_gigachat(question)
+        provider = "GigaChat"
+    except Exception as error:  # noqa: BLE001 — по условию резерв нужен при любом сбое
+        print(f"[!] GigaChat недоступен: {describe_error(error)}")
+        print("    Переключаюсь на резервный провайдер HuggingFace...")
+        result = call_huggingface(question)
+        provider = "HuggingFace"
 
     latency = time.time() - start
     return result, provider, latency
 
 
-def main():
+def main() -> int:
     if not MY_QUESTION:
         print("Сначала впиши свой вопрос в MY_QUESTION (TODO 1) и сохрани файл.")
-        return
+        return 1
 
     print("=" * 60)
     print("ВЫЗОВ LLM")
@@ -165,9 +187,9 @@ def main():
 
     try:
         result, provider, latency = ask_llm(MY_QUESTION)
-    except Exception as e:
-        print(f"Оба провайдера недоступны: {e}")
-        return
+    except Exception as error:  # noqa: BLE001 — не раскрываем исключение SDK в терминале
+        print(f"Оба провайдера недоступны. HuggingFace: {describe_error(error)}")
+        return 1
 
     print(f"[{provider}] ответил за {latency:.2f} сек.")
     print()
@@ -179,7 +201,8 @@ def main():
 
     if result["finish_reason"] == "length":
         print("  ^ ответ обрезан по лимиту max_tokens — увеличь MAX_TOKENS")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
