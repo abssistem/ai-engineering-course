@@ -26,7 +26,7 @@ REQUESTS = json.loads(
 )["requests"]
 
 
-def make_llm() -> GigaChat:
+def make_llm(max_tokens: int = 300) -> GigaChat:
     """Общий клиент для цепочек модуля."""
     credentials = os.getenv("GIGACHAT_CREDENTIALS", "").strip()
     if not credentials:
@@ -39,7 +39,7 @@ def make_llm() -> GigaChat:
         verify_ssl_certs=True,
         model="GigaChat-2",
         temperature=0.0,
-        max_tokens=300,
+        max_tokens=max_tokens,
     )
 
 
