@@ -30,7 +30,12 @@ class CorpusTests(unittest.TestCase):
         self.assertIsNone(gen.validate_equipment_id("ГМ-9"))
 
     def test_documents(self):
-        docs = loader.load_documents()
+        for folder in ("corpus", "corpus_my"):
+            with self.subTest(folder=folder):
+                docs = [loader.load_document(path) for path in (gen.DATA_DIR / folder).glob("*.json")]
+                self.verify_documents(docs)
+
+    def verify_documents(self, docs):
         self.assertEqual(len({d["doc_id"] for d in docs}), 28)
         self.assertEqual(sum(len(d["records"]) for d in docs if d["doc_id"].startswith("EXT-")), 118)
         self.assertEqual({d["equipment"][0] for d in docs if d["doc_id"].startswith("CARD-")},
