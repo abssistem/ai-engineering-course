@@ -65,6 +65,13 @@ class RagTests(unittest.TestCase):
         for raw in ("[0]", "[3]", "[1, doc_2]", "Без ссылки", rag.REFUSAL_TEXT):
             self.assertEqual(rag.resolve_references(raw, hits), raw)
 
+    def test_number_with_location(self):
+        hits = [hit(0.9)]
+        for raw in ("[1, doc_id]", "[1, раздел 2.1]"):
+            self.assertEqual(rag.resolve_references(raw, hits), "[TEST, раздел 2.1]")
+        wrong = "[1, раздел 2.2]"
+        self.assertEqual(rag.resolve_references(wrong, hits), wrong)
+
     def test_added_questions(self):
         self.assertEqual(rag.resolve_question_id("12")["expected"], ["CARD-НМ-205"])
         self.assertFalse(rag.resolve_question_id("q13")["in_corpus"])

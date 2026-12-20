@@ -1,10 +1,8 @@
 """
 Модуль 4, Занятие 7 — RAG-ассистент: ответ по источникам.
 
-ТВОЯ РАБОТА: TODO 1 (format_context — оформить найденные куски с указанием
-источника), TODO 2 (build_prompt — промпт с инструкцией отвечать только
-по контексту и обязательно цитировать источник), TODO 3 (confidence_gate —
-отказ «в базе нет данных», если лучший score ниже порога).
+format_context сохраняет источники. build_prompt отделяет правила от данных.
+confidence_gate отсекает выдачу с недостаточной оценкой сходства.
 
 Вопросы вне базы в контрольном наборе специально отвлечённые
 (кулинария, кино, география): если спросить «давление в шинах» или
@@ -70,17 +68,21 @@ MIN_SCORE = 0.5
 REFUSAL_TEXT = "В базе нет данных по этому вопросу."
 
 
+def source_location(payload: dict) -> str:
+    """Для страниц PDF и разделов внутренних документов действуют разные ссылки."""
+    if payload.get("page") is not None:
+        return f"стр. {payload['page']}"
+    if payload.get("section"):
+        return f"раздел {payload['section']}"
+    return ""
+
+
 def format_context(hits) -> str:
     """Сохраняем номер, источник и весь текст каждого фрагмента."""
     blocks = []
     for number, hit in enumerate(hits, start=1):
         p = hit.payload
-        if p.get("page") is not None:
-            location = f"стр. {p['page']}"
-        elif p.get("section"):
-            location = f"раздел {p['section']}"
-        else:
-            location = "место не указано"
+        location = source_location(p) or "место не указано"
         blocks.append(f"[{number}] Источник: {p['doc_id']}, {location}\n{p['text']}")
     return "\n\n".join(blocks)
 
@@ -135,18 +137,17 @@ def resolve_references(text: str, hits) -> str:
         number = int(match[1])
         if not 1 <= number <= len(hits):
             return match[0]
-        if match[2] is not None and match[2] != match[1]:
-            return match[0]
         payload = hits[number - 1].payload
-        if payload.get("page") is not None:
-            location = f"стр. {payload['page']}"
-        elif payload.get("section"):
-            location = f"раздел {payload['section']}"
-        else:
+        location = source_location(payload)
+        if not location:
+            return match[0]
+        # Не исправляем ссылку, если место противоречит найденному фрагменту.
+        label = (match[2] or "").strip()
+        if label not in {"", "doc_id", f"doc_{number}", location}:
             return match[0]
         return f"[{payload['doc_id']}, {location}]"
 
-    return re.sub(r"\[(\d{1,4})(?:,\s*doc_(\d{1,4}))?\]", expand, text)
+    return re.sub(r"\[(\d{1,4})(?:,\s*([^\[\]\n]+))?\]", expand, text)
 
 
 def answer(client, model, question: str, alias: str, doc_type: str | None = None) -> dict:
